@@ -15,8 +15,9 @@
 //! recover.
 use crate::html_table;
 use crate::pagespec::{Kind, PageSpec};
+use image::GenericImageView;
 use oxidize_pdf::text::{Table, TableCell, TableOptions};
-use oxidize_pdf::{Document, Font, Page};
+use oxidize_pdf::{Document, Font, Image as OtpImage, Page};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Cell {
@@ -103,8 +104,22 @@ fn build_text_page(source: &[u8]) -> Result<Vec<u8>, String> {
     doc.add_font_from_bytes("CellFont", font)
         .map_err(|e| format!("add_font: {e}"))?;
 
+    // The source document image, if resolvable, lets equations/figures be
+    // reconstructed as faithful crops of the original (their pixel truth).
+    let source_img = load_source_image(&spec);
+    let mut fig = 0usize;
+
     let mut page = Page::new(spec.width, spec.height);
     for block in &spec.blocks {
+        // Equations/figures: reconstruct from the original region when possible.
+        if matches!(block.kind, Kind::Figure | Kind::Equation) {
+            if let Some(im) = &source_img {
+                if embed_crop(&mut page, &spec, im, block, fig)? {
+                    fig += 1;
+                    continue;
+                }
+            }
+        }
         // Tables become real PDF table structure; everything else is a text run.
         if block.kind == Kind::Table {
             if let Some(html) = block.html.as_deref() {
@@ -193,6 +208,59 @@ fn render_table(
     }
     page.add_table(&table)
         .map_err(|e| format!("add_table: {e}"))?;
+    Ok(true)
+}
+
+/// Resolve the source document image from `CORPUSGEN_IMAGE_ROOT` + `page_id`
+/// (the corpus image path recorded by the extractor). `None` if not configured
+/// or unreadable — equations/figures then fall back to their text/latex form.
+fn load_source_image(spec: &PageSpec) -> Option<image::DynamicImage> {
+    let root = std::env::var("CORPUSGEN_IMAGE_ROOT").ok()?;
+    let path = std::path::Path::new(&root).join(&spec.page_id);
+    image::ImageReader::open(&path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()
+}
+
+/// Crop a block's region from the source image and embed it as an image XObject
+/// at the same rect, faithfully reproducing the original (equation/figure).
+/// Coords are top-left image px → PDF bottom-left user space (1 px = 1 pt).
+fn embed_crop(
+    page: &mut Page,
+    spec: &PageSpec,
+    img: &image::DynamicImage,
+    block: &crate::pagespec::Block,
+    idx: usize,
+) -> Result<bool, String> {
+    let [x0, y0, x1, y1] = block.bbox;
+    let (iw, ih) = img.dimensions();
+    // Clamp to image bounds; a degenerate/empty region cannot be embedded.
+    let x = x0.clamp(0.0, iw as f64).round() as u32;
+    let y = y0.clamp(0.0, ih as f64).round() as u32;
+    let w = (x1 - x0).max(0.0).round() as u32;
+    let h = (y1 - y0).max(0.0).round() as u32;
+    if w == 0 || h == 0 || x >= iw || y >= ih {
+        return Ok(false);
+    }
+    let w = w.min(iw - x);
+    let h = h.min(ih - y);
+
+    let crop = img.crop_imm(x, y, w, h).to_rgb8();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(crop)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| format!("crop png: {e}"))?;
+    let otp = OtpImage::from_png_data(png).map_err(|e| format!("from_png_data: {e}"))?;
+
+    let name = format!("Fig{idx}");
+    page.add_image(name.clone(), otp);
+    // PDF bottom-left y of the region's lower edge.
+    let draw_y = (spec.height - y1).max(0.0);
+    page.draw_image(&name, x0, draw_y, w as f64, h as f64)
+        .map_err(|e| format!("draw_image: {e}"))?;
     Ok(true)
 }
 

@@ -98,20 +98,33 @@ cargo run -- check out/page-001/ --qpdf
 
 **Status of `text-page`:** each block is laid as *live* PDF text (text, else
 `latex`, else the visible text of a table `html`), in reading order, at its box,
-with a real embedded font. Because the font is Unicode-keyed, text is written as
-code points (`<4F60597D> Tj`) inside a `/Type0 /Identity-H` face with a
-`/ToUnicode` CMap — i.e. genuinely extractable, verified against a real
-OmniDocBench Chinese page (247 CJK code points + `/FontFile2` + `/ToUnicode`,
-qpdf exit 0). Pinned font: **Noto Sans SC** (OFL), which covers Latin +
-Simplified Chinese — the dominant OmniDocBench scripts.
+with a real embedded font; **tables** are rebuilt as genuine PDF table structure
+(rows/cells with colspan/rowspan, via the in-repo `html_table` parser) sized to
+their original footprint; and **equations/figures** are reconstructed as faithful
+image crops of the source page (decode → crop → PNG → image XObject at the box).
+Because the font is Unicode-keyed, text is written as code points (`<4F60597D>
+Tj`) inside a `/Type0 /Identity-H` face with a `/ToUnicode` CMap — genuinely
+extractable. Verified against real OmniDocBench pages: a Chinese text page
+(247 CJK code points, `/FontFile2`), an English page with two tables (66 in-page
+rectangles, no off-page overflow) and figures (image XObjects) — all qpdf exit 0.
+
+Generation inputs resolved by env (all live outside git, rule 1):
+
+- embedded font: `CORPUSGEN_FONT`, else `fonts/files/<pinned>` (`fonts/download.sh`).
+- source images for equation/figure crops: `CORPUSGEN_IMAGE_ROOT` + the block's
+  `page_id`. Without it, equations fall back to their `latex` text and figures
+  are skipped.
+
+The `image` crate is a **runtime dependency** for this reason (crop/re-encode is
+part of generation, not just tests). Pinned font: **Noto Sans SC** (OFL), covering
+Latin + Simplified Chinese.
 
 Still open for full fidelity (each a new versioned cell, not a mutation):
 
-- **Tables as real PDF structure** (rows/cells from `html`), not flattened text.
-- **Equations/figures**: no LaTeX typesetter here → render the region from the
-  source image (crop), per "what cannot be reconstructed → OCR or analyse it".
 - **Other scripts** (TC/JP/KR, …): add a pinned font entry only when a real
   page needs it.
+- **Per-column table widths**: the GT `html` has none → equal columns (structure
+  faithful, exact column geometry approximate).
 
 The pagespec stays the neutral contract, so CORD/SROIE feed the same cells later.
 

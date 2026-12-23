@@ -89,8 +89,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             html: b["html"].as_str().map(|s| s.to_string()),
             latex: b["latex"].as_str().map(|s| s.to_string()),
         };
-        if block.text.is_none() && block.html.is_none() && block.latex.is_none() {
-            continue; // a block with no extractable content is not material yet
+        // Keep a block if it carries content, or is a figure/equation whose
+        // region will be reconstructed as an image crop.
+        let visual = matches!(kind, Kind::Figure);
+        if !visual && block.text.is_none() && block.html.is_none() && block.latex.is_none() {
+            continue;
         }
         blocks.push(block);
     }

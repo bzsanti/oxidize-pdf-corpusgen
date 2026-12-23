@@ -92,6 +92,51 @@ fn text_page_embeds_the_known_strings() {
     }
 }
 
+#[test]
+fn table_block_becomes_real_table_structure() {
+    if !oxidize_pdf_corpusgen::cells::font_is_available() {
+        eprintln!("SKIP: pinned font absent (run fonts/download.sh)");
+        return;
+    }
+    let spec = serde_json::json!({
+        "page_id": "t", "width": 400.0, "height": 200.0,
+        "blocks": [ { "order": 0, "kind": "table", "bbox": [20.0, 20.0, 380.0, 160.0],
+            "html": "<table><tr><th>H1</th><th>H2</th></tr><tr><td>a</td><td>b</td></tr></table>" } ]
+    });
+    let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
+    let pdf = oxidize_pdf_corpusgen::cells::generate(cell, &serde_json::to_vec(&spec).unwrap())
+        .expect("generate");
+    let text = String::from_utf8_lossy(&pdf);
+    // Real table: embedded font + drawn cell rectangles (`re`) + cell texts.
+    assert!(text.contains("/Type0"), "table text uses the embedded font");
+    assert!(
+        text.contains(" re\n") || text.contains(" re "),
+        "table draws cell rectangles"
+    );
+    for s in ["H1", "a", "b"] {
+        assert!(text.contains(&utf16be_hex(s)), "cell text {s:?} present");
+    }
+}
+
+#[test]
+fn figure_block_without_source_image_is_skipped_not_error() {
+    // No CORPUSGEN_IMAGE_ROOT in the default test env: a content-less figure
+    // block must not break generation (it is simply not drawn).
+    let spec = serde_json::json!({
+        "page_id": "nope-missing.png", "width": 100.0, "height": 100.0,
+        "blocks": [ { "order": 0, "kind": "figure", "bbox": [10.0, 10.0, 90.0, 90.0] } ]
+    });
+    let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
+    let res = oxidize_pdf_corpusgen::cells::generate(cell, &serde_json::to_vec(&spec).unwrap());
+    if oxidize_pdf_corpusgen::cells::font_is_available() {
+        assert!(
+            res.is_ok(),
+            "figure with no image must still generate: {res:?}"
+        );
+        assert!(res.unwrap().starts_with(b"%PDF"));
+    }
+}
+
 /// Render a string as the hex code-point sequence oxidize-pdf emits for a
 /// Unicode-keyed embedded font (BMP: 4 uppercase hex digits per char).
 fn utf16be_hex(s: &str) -> String {
