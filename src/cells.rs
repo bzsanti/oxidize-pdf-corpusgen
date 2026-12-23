@@ -13,7 +13,9 @@
 //! no extraction path. `text-page` does the opposite — it reconstructs the
 //! document's known content as a real, *embedded-font* text layer the parser can
 //! recover.
-use crate::pagespec::PageSpec;
+use crate::html_table;
+use crate::pagespec::{Kind, PageSpec};
+use oxidize_pdf::text::{Table, TableCell, TableOptions};
 use oxidize_pdf::{Document, Font, Page};
 
 #[derive(Debug, Clone, Copy)]
@@ -103,6 +105,14 @@ fn build_text_page(source: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut page = Page::new(spec.width, spec.height);
     for block in &spec.blocks {
+        // Tables become real PDF table structure; everything else is a text run.
+        if block.kind == Kind::Table {
+            if let Some(html) = block.html.as_deref() {
+                if render_table(&mut page, &spec, block, html)? {
+                    continue;
+                }
+            }
+        }
         let content = block
             .text
             .as_deref()
@@ -131,6 +141,59 @@ fn build_text_page(source: &[u8]) -> Result<Vec<u8>, String> {
     };
     doc.to_bytes_with_config(config)
         .map_err(|e| format!("save: {e}"))
+}
+
+/// Render one OmniDocBench table block as a real PDF table (rows/cells with
+/// colspan/rowspan), sized to its original footprint so `Table::render`'s
+/// silent-overflow behaviour cannot push rows off the page: the table's top-left
+/// sits at the block box and the total height is forced to the box height.
+/// Returns `false` when the html yields no usable grid (caller falls back to a
+/// text run).
+fn render_table(
+    page: &mut Page,
+    spec: &PageSpec,
+    block: &crate::pagespec::Block,
+    html: &str,
+) -> Result<bool, String> {
+    let parsed = html_table::parse(html);
+    let n_rows = parsed.rows.len();
+    if n_rows == 0 || parsed.num_columns() == 0 {
+        return Ok(false);
+    }
+
+    let [x0, y0, x1, y1] = block.bbox;
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0.0 || h <= 0.0 {
+        return Ok(false);
+    }
+
+    let mut table = Table::with_equal_columns(parsed.num_columns(), w);
+    // Top-left of the box in PDF user space (y is up; the box y0 is measured
+    // from the image top).
+    table.set_position(x0, spec.height - y0);
+    let opts = TableOptions {
+        font: Font::Custom("CellFont".into()),
+        font_size: (h / n_rows as f64).clamp(4.0, 18.0) * 0.7,
+        // Force the whole table into the box height so no row falls off-page.
+        row_height: h / n_rows as f64,
+        ..Default::default()
+    };
+    table.set_options(opts);
+
+    for row in &parsed.rows {
+        let mut cells = Vec::with_capacity(row.cells.len());
+        for c in &row.cells {
+            let mut cell = TableCell::with_colspan(c.text.clone(), c.colspan.max(1));
+            cell.set_rowspan(c.rowspan.max(1));
+            cells.push(cell);
+        }
+        table
+            .add_custom_row(cells)
+            .map_err(|e| format!("table row: {e}"))?;
+    }
+    page.add_table(&table)
+        .map_err(|e| format!("add_table: {e}"))?;
+    Ok(true)
 }
 
 /// Crude tag stripper for interim table rendering (visible cell text only).
