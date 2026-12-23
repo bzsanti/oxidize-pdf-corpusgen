@@ -52,12 +52,13 @@ fn text_page_places_the_known_strings() {
     // A small synthetic receipt page (self-authored, not SROIE bytes): the point
     // is to prove the cell emits a recoverable text layer at the given boxes.
     let spec = serde_json::json!({
+        "page_id": "synthetic-receipt",
         "width": 300.0,
         "height": 400.0,
         "blocks": [
-            { "text": "ACME CAFE", "bbox": [20.0, 20.0, 160.0, 40.0], "category": "title" },
-            { "text": "Total 12.50", "bbox": [20.0, 360.0, 180.0, 378.0], "category": "total" },
-            { "text": "Tax 1.10", "bbox": [170.0, 360.0, 280.0, 378.0] }
+            { "order": 0, "kind": "title", "bbox": [20.0, 20.0, 160.0, 40.0], "text": "ACME CAFE" },
+            { "order": 1, "kind": "text", "bbox": [20.0, 360.0, 180.0, 378.0], "text": "Total 12.50" },
+            { "order": 2, "kind": "text", "bbox": [170.0, 360.0, 280.0, 378.0], "text": "Tax 1.10" }
         ]
     });
     let source = serde_json::to_vec(&spec).expect("serialize pagespec");
@@ -85,7 +86,7 @@ fn text_page_places_the_known_strings() {
 #[test]
 fn empty_pagespec_is_rejected() {
     // A page with no content is the retired image-only failure in disguise.
-    let bad = br#"{"width":100.0,"height":100.0,"blocks":[]}"#;
+    let bad = br#"{"page_id":"x","width":100.0,"height":100.0,"blocks":[]}"#;
     let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
     let err = oxidize_pdf_corpusgen::cells::generate(cell, bad).expect_err("empty is rejected");
     assert!(err.contains("no text blocks"), "unexpected error: {err}");

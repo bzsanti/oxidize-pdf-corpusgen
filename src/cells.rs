@@ -59,10 +59,11 @@ pub fn generate(cell: &Cell, source: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// text-page v0: place each known text block at its bbox with a standard font,
-/// producing a content layer whose exact strings are recoverable. The ground
-/// truth is the block text (from the source annotation), which exists before the
-/// PDF does.
+/// text-page v0 (interim): place each block's content as live PDF text at its
+/// box, in reading order. Content resolution: `text`, else `latex`, else the
+/// visible text of `html` with tags stripped. This is NOT yet the full faithful
+/// renderer (embedded real fonts, rebuilt table structure, equation layout) —
+/// those are pending the typography/table decisions; see README roadmap.
 fn build_text_page(source: &[u8]) -> Result<Vec<u8>, String> {
     let spec = PageSpec::from_json(source)?;
 
@@ -79,22 +80,43 @@ fn build_text_page(source: &[u8]) -> Result<Vec<u8>, String> {
     {
         let gc = page.graphics();
         for block in &spec.blocks {
-            // The simple (WinAnsi) path writes `(text) Tj` verbatim for
-            // Latin-1 text, so the block strings stay recoverable byte-for-byte.
+            let content = block
+                .text
+                .as_deref()
+                .or(block.latex.as_deref())
+                .map(str::to_string)
+                .or_else(|| block.html.as_deref().map(strip_html))
+                .filter(|s| !s.trim().is_empty());
+            let Some(content) = content else { continue };
+            // The simple (WinAnsi) path writes `(text) Tj` verbatim for Latin-1.
             gc.set_font(Font::Helvetica, PageSpec::font_size(&block.bbox));
-            gc.draw_text(&block.text, block.bbox[0], spec.baseline_y(&block.bbox))
+            gc.draw_text(content.trim(), block.bbox[0], spec.baseline_y(&block.bbox))
                 .map_err(|e| format!("draw_text: {e}"))?;
         }
     }
     doc.add_page(page);
 
-    // Baseline emits the content stream uncompressed: the ground-truth strings
-    // are then directly recoverable/verifiable, and the container is
-    // spec-controlled. Stream compression becomes its own container-axis variant.
+    // Baseline emits the content stream uncompressed so ground-truth strings are
+    // directly verifiable; stream compression is a later container-axis variant.
     let config = oxidize_pdf::writer::WriterConfig {
         compress_streams: false,
         ..Default::default()
     };
     doc.to_bytes_with_config(config)
         .map_err(|e| format!("save: {e}"))
+}
+
+/// Crude tag stripper for interim table rendering (visible cell text only).
+fn strip_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

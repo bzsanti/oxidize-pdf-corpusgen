@@ -74,27 +74,42 @@ cargo run -- wrap <cell-id> <input> <out-dir>/
 cargo run -- check <out-dir>/ --qpdf
 ```
 
-The first cell, **`text-page`**, turns a normalized **page spec** — a document's
-known text blocks with image-coordinate bounding boxes — into a PDF with a real,
-uncompressed text layer (standard font, positioned text operators). The pagespec
-is the license-neutral contract: a thin dev-side extractor produces it from a
-corpus annotation (SROIE/CORD/OmniDocBench), and the cell never sees third-party
-image bytes, so provenance stays explicit and the generator stays free of corpus
-codecs.
+The first cell, **`text-page`**, turns a normalized **pagespec** into a PDF. The
+pagespec (v1) is a faithful, corpus-agnostic distillation of a real page — page
+size, and per block: reading `order`, a `kind` (title/text/header/footer/caption/
+figure/table/equation/…), an axis-aligned `bbox` **plus the original `poly`** (so
+skewed regions survive), and the block's real content: `text`, a table `html`, or
+an equation `latex`. It mirrors what **OmniDocBench v1.6** ships per block, so the
+cell targets a faithful replica of the original, not a text dump.
+
+`examples/omnidoc_pagespec.rs` produces a pagespec from the pinned OmniDocBench
+GT (already materialized in the oxidize-pdf sibling repo — never re-downloaded)
+and writes it **outside** the repo (derived data, rule 1):
 
 ```sh
-cat > page.json <<'JSON'
-{"width":300,"height":400,"blocks":[
-  {"text":"ACME CAFE","bbox":[20,20,160,40],"category":"title"},
-  {"text":"Total 12.50","bbox":[20,360,180,378]}]}
-JSON
-cargo run -- wrap text-page page.json out/invoice-001/
-cargo run -- check out/invoice-001/ --qpdf
+cargo run --release --example omnidoc_pagespec -- \
+  <OmniDocBench.json> <page_index> page.json
+cargo run -- wrap text-page page.json out/page-001/
+cargo run -- check out/page-001/ --qpdf
 ```
 
-`wrap text-page` is wired; what is **not yet** wired is the SROIE-parquet →
-pagespec extractor, which needs a parquet reader dependency (an open decision,
-see roadmap). Until that lands, pagespecs are authored or produced out-of-band.
+**Status of `text-page` (interim, honest):** it lays each block's content as
+*live* PDF text (text, else `latex`, else the visible text of a table `html`), in
+reading order, at each bbox, with the content stream uncompressed. It is **not
+yet** the full-fidelity renderer. What "todo" still needs, and the real blockers:
+
+- **Real embedded fonts, incl. CJK.** OmniDocBench is largely Chinese; only
+  DejaVu (Latin/Cyr/Greek, Free licence) is installed here. Faithful rendering
+  needs a CJK font decision (e.g. Noto/Source Han, its licence, and whether the
+  font bytes ship with the repo or are read from the corpus host).
+- **Note:** with a Unicode-keyed embedded font, oxidize-pdf writes text as hex
+  code points (`<4F60597D> Tj`), so the content-preservation assertion must check
+  code points / structure, not ASCII substrings.
+- **Tables as real PDF structure**, rebuilt from `html` (cells/rows), not flattened.
+- **Equations/figures**: LaTeX has no typesetter here → render the region from the
+  source image (crop), per "for what cannot be reconstructed, OCR or analyse it".
+
+The pagespec stays the neutral contract, so CORD/SROIE feed the same cells later.
 
 ## Cell model (target)
 
@@ -130,20 +145,21 @@ recovery surface already lives in oxidize-pdf's `recovery` module, whose
 
 ## Roadmap (each axis needs its evidence case)
 
-1. **Content-reconstruction cell** — **done** (`text-page` v0): a normalized
-   pagespec → a clean, uncompressed text-bearing PDF, sealed manifest, qpdf
-   oracle verified in tests and CLI.
-2. **SROIE → pagespec extractor** — the feedstock step. Needs a **parquet reader
-   dependency** (decision pending; SROIE ships only parquet, ~0.5 GB). Emits
-   pagespec JSON outside the repo (derived data, never committed); the cell then
-   wraps real receipt content.
-3. **First defect cell** (`RebuildXRef` / `ExtractContent` targets): degrade a
-   known-good text-page and assert the container malformation is what the parser
-   must recover from — only once step 1/2 can prove a known text extraction.
-4. **CI**: generate a repo-owned synthetic **pagespec** (a committed Rust
-   example, no third-party bytes), `wrap text-page`, run `check --qpdf`, and
-   *assert the oracle actually ran* (a sealed `passed: true`, not a silent
-   skip), so the structure-oracle path is exercised on every push.
+1. **Faithful OmniDocBench cell** (in progress): pagespec v1 +
+   `examples/omnidoc_pagespec.rs` extract real blocks (text / `html` tables /
+   `latex`, `poly`, `order`); interim `text-page` places them as live text in
+   reading order. Remaining for "todo": embedded fonts incl. CJK, tables rebuilt
+   as structure, equations/figures rendered from the image region (see blockers
+   in *Using it*).
+2. **First defect/malformation cell** (`RebuildXRef` / `ExtractContent` targets):
+   degrade a known-good faithful page and assert the container breakage is what
+   the parser must recover from — only once step 1 proves a faithful extraction.
+3. **More variants**: container form (xref/object streams, linearized), text
+   encoding, tagged structure — each justified by the oxidize-pdf capability it
+   stresses.
+4. **CI**: build a committed synthetic pagespec, `wrap text-page`, run
+   `check --qpdf`, and *assert the oracle actually ran* (a sealed `passed: true`,
+   not a silent skip), so the structure-oracle path is exercised on every push.
 
 ## License
 
