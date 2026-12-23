@@ -6,5 +6,6 @@
 //! is MIT; generated outputs are DERIVED DATA of the source documents/corpora
 //! and inherit their terms — never publish outputs as if they were ours.
 pub mod cells;
+pub mod html_table;
 pub mod manifest;
 pub mod pagespec;
