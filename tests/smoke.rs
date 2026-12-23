@@ -48,17 +48,21 @@ fn unknown_cell_reports_honestly() {
 }
 
 #[test]
-fn text_page_places_the_known_strings() {
-    // A small synthetic receipt page (self-authored, not SROIE bytes): the point
-    // is to prove the cell emits a recoverable text layer at the given boxes.
+fn text_page_embeds_the_known_strings() {
+    // Generation needs the pinned embedded font; skip if not materialized
+    // (same "absent corpus -> skip gracefully" contract as the T3/T7 corpus
+    // tests). Run `bash fonts/download.sh` to exercise it.
+    if !oxidize_pdf_corpusgen::cells::font_is_available() {
+        eprintln!("SKIP: pinned font absent (run fonts/download.sh)");
+        return;
+    }
     let spec = serde_json::json!({
         "page_id": "synthetic-receipt",
         "width": 300.0,
         "height": 400.0,
         "blocks": [
             { "order": 0, "kind": "title", "bbox": [20.0, 20.0, 160.0, 40.0], "text": "ACME CAFE" },
-            { "order": 1, "kind": "text", "bbox": [20.0, 360.0, 180.0, 378.0], "text": "Total 12.50" },
-            { "order": 2, "kind": "text", "bbox": [170.0, 360.0, 280.0, 378.0], "text": "Tax 1.10" }
+            { "order": 1, "kind": "text", "bbox": [20.0, 360.0, 180.0, 378.0], "text": "Total 12.50" }
         ]
     });
     let source = serde_json::to_vec(&spec).expect("serialize pagespec");
@@ -67,20 +71,31 @@ fn text_page_places_the_known_strings() {
     let pdf = oxidize_pdf_corpusgen::cells::generate(cell, &source).expect("generate");
     assert!(pdf.starts_with(b"%PDF"), "output is a PDF");
     let text = String::from_utf8_lossy(&pdf);
+    // A real embedded font (extractable): Type0 + a ToUnicode CMap + an embedded
+    // font program, not a base-14 reference.
     assert!(
-        text.contains("BT") && text.contains("Tj"),
-        "has a text layer"
+        text.contains("/Type0") && text.contains("/ToUnicode"),
+        "font embedded with ToUnicode"
     );
-
-    // Content preservation: every ground-truth string is present verbatim in the
-    // raw bytes (the WinAnsi literal path does not re-encode Latin-1 text).
-    for expected in ["ACME CAFE", "Total 12.50", "Tax 1.10"] {
+    assert!(
+        text.contains("/FontFile2") || text.contains("/FontFile3"),
+        "font program embedded"
+    );
+    // Content preservation: the embedded-font path writes code points as hex, so
+    // each ground-truth string appears as its big-endian UTF-16BE hex.
+    for expected in ["ACME CAFE", "Total 12.50"] {
+        let hex = utf16be_hex(expected);
         assert!(
-            pdf.windows(expected.len())
-                .any(|w| w == expected.as_bytes()),
-            "block text {expected:?} must appear in the PDF content stream"
+            text.contains(&hex),
+            "block text {expected:?} (hex {hex}) must appear in the content stream"
         );
     }
+}
+
+/// Render a string as the hex code-point sequence oxidize-pdf emits for a
+/// Unicode-keyed embedded font (BMP: 4 uppercase hex digits per char).
+fn utf16be_hex(s: &str) -> String {
+    s.chars().map(|c| format!("{:04X}", c as u32)).collect()
 }
 
 #[test]

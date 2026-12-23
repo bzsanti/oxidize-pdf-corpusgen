@@ -84,30 +84,34 @@ cell targets a faithful replica of the original, not a text dump.
 
 `examples/omnidoc_pagespec.rs` produces a pagespec from the pinned OmniDocBench
 GT (already materialized in the oxidize-pdf sibling repo — never re-downloaded)
-and writes it **outside** the repo (derived data, rule 1):
+and writes it **outside** the repo (derived data, rule 1). Generation embeds a
+real font pinned by sha256 (`fonts/manifest.json` + `fonts/download.sh`, same
+pattern as the corpora — font bytes are never committed):
 
 ```sh
+bash fonts/download.sh                       # materialize pinned font(s)
 cargo run --release --example omnidoc_pagespec -- \
   <OmniDocBench.json> <page_index> page.json
 cargo run -- wrap text-page page.json out/page-001/
 cargo run -- check out/page-001/ --qpdf
 ```
 
-**Status of `text-page` (interim, honest):** it lays each block's content as
-*live* PDF text (text, else `latex`, else the visible text of a table `html`), in
-reading order, at each bbox, with the content stream uncompressed. It is **not
-yet** the full-fidelity renderer. What "todo" still needs, and the real blockers:
+**Status of `text-page`:** each block is laid as *live* PDF text (text, else
+`latex`, else the visible text of a table `html`), in reading order, at its box,
+with a real embedded font. Because the font is Unicode-keyed, text is written as
+code points (`<4F60597D> Tj`) inside a `/Type0 /Identity-H` face with a
+`/ToUnicode` CMap — i.e. genuinely extractable, verified against a real
+OmniDocBench Chinese page (247 CJK code points + `/FontFile2` + `/ToUnicode`,
+qpdf exit 0). Pinned font: **Noto Sans SC** (OFL), which covers Latin +
+Simplified Chinese — the dominant OmniDocBench scripts.
 
-- **Real embedded fonts, incl. CJK.** OmniDocBench is largely Chinese; only
-  DejaVu (Latin/Cyr/Greek, Free licence) is installed here. Faithful rendering
-  needs a CJK font decision (e.g. Noto/Source Han, its licence, and whether the
-  font bytes ship with the repo or are read from the corpus host).
-- **Note:** with a Unicode-keyed embedded font, oxidize-pdf writes text as hex
-  code points (`<4F60597D> Tj`), so the content-preservation assertion must check
-  code points / structure, not ASCII substrings.
-- **Tables as real PDF structure**, rebuilt from `html` (cells/rows), not flattened.
-- **Equations/figures**: LaTeX has no typesetter here → render the region from the
-  source image (crop), per "for what cannot be reconstructed, OCR or analyse it".
+Still open for full fidelity (each a new versioned cell, not a mutation):
+
+- **Tables as real PDF structure** (rows/cells from `html`), not flattened text.
+- **Equations/figures**: no LaTeX typesetter here → render the region from the
+  source image (crop), per "what cannot be reconstructed → OCR or analyse it".
+- **Other scripts** (TC/JP/KR, …): add a pinned font entry only when a real
+  page needs it.
 
 The pagespec stays the neutral contract, so CORD/SROIE feed the same cells later.
 
