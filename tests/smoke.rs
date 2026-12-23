@@ -144,6 +144,27 @@ fn utf16be_hex(s: &str) -> String {
 }
 
 #[test]
+#[ignore = "blocked on oxidizePdf#962: every public save path re-stamps ModDate with Utc::now(), so cross-run byte identity is not reachable via the API yet. Artifacts are still sealed once at generation (manifest binds their sha256)."]
+fn regeneration_is_byte_deterministic() {
+    if !oxidize_pdf_corpusgen::cells::font_is_available() {
+        eprintln!("SKIP: pinned font absent");
+        return;
+    }
+    let spec = serde_json::json!({
+        "page_id": "det", "width": 200.0, "height": 120.0,
+        "blocks": [ { "order": 0, "kind": "title", "bbox": [10.0, 10.0, 120.0, 30.0], "text": "DETERMINISM" } ]
+    });
+    let source = serde_json::to_vec(&spec).unwrap();
+    let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
+    let a = oxidize_pdf_corpusgen::cells::generate(cell, &source).expect("generate a");
+    let b = oxidize_pdf_corpusgen::cells::generate(cell, &source).expect("generate b");
+    assert_eq!(
+        a, b,
+        "generation must be byte-deterministic once #962 lands"
+    );
+}
+
+#[test]
 fn empty_pagespec_is_rejected() {
     // A page with no content is the retired image-only failure in disguise.
     let bad = br#"{"page_id":"x","width":100.0,"height":100.0,"blocks":[]}"#;

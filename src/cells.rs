@@ -13,6 +13,7 @@
 //! no extraction path. `text-page` does the opposite — it reconstructs the
 //! document's known content as a real, *embedded-font* text layer the parser can
 //! recover.
+use crate::defect::Defect;
 use crate::html_table;
 use crate::pagespec::{Kind, PageSpec};
 use image::GenericImageView;
@@ -33,15 +34,46 @@ pub struct Cell {
 /// Implemented cells. Each addition must carry a justification naming the
 /// extraction or recovery branch it stresses and the real document need behind
 /// it.
-pub const CELLS: &[Cell] = &[Cell {
-    id: "text-page",
-    version: "0",
-    accepts: &["pagespec-json"],
-    justification: "baseline content-reconstruction cell: a document's known text \
-        laid as a real embedded-font text layer, so oxidize-pdf (no OCR) has \
-        extractable content; reference point for encoding/typography/layout/\
-        tagging/defect axes (evidence: #948 documents that exist only as images).",
-}];
+pub const CELLS: &[Cell] = &[
+    Cell {
+        id: "text-page",
+        version: "0",
+        accepts: &["pagespec-json"],
+        justification: "baseline content-reconstruction cell: a document's known text \
+            laid as a real embedded-font text layer (tables as structure, \
+            equations/figures as image crops), so oxidize-pdf (no OCR) has extractable \
+            content; reference point for every axis (evidence: #948 documents that exist \
+            only as images).",
+    },
+    Cell {
+        id: "text-page-missing-eof",
+        version: "0",
+        accepts: &["pagespec-json"],
+        justification: "defect axis: faithful page with the trailing startxref/%%EOF \
+            removed, stressing oxidize-pdf MissingEOF recovery (FixStructure).",
+    },
+    Cell {
+        id: "text-page-truncated",
+        version: "0",
+        accepts: &["pagespec-json"],
+        justification: "defect axis: faithful page cut mid-trailer, stressing \
+            TruncatedFile recovery (ExtractContent).",
+    },
+    Cell {
+        id: "text-page-corrupt-xref",
+        version: "0",
+        accepts: &["pagespec-json"],
+        justification: "defect axis: faithful page with an invalid startxref offset, \
+            stressing CorruptXRef recovery (RebuildXRef).",
+    },
+    Cell {
+        id: "text-page-invalid-header",
+        version: "0",
+        accepts: &["pagespec-json"],
+        justification: "defect axis: faithful page with a broken %PDF signature, \
+            stressing InvalidHeader recovery (FixStructure).",
+    },
+];
 
 pub fn lookup(id: &str) -> Option<&'static Cell> {
     CELLS.iter().find(|c| c.id == id)
@@ -56,6 +88,13 @@ pub const PINNED_PDF_DATE: &str = "2026-01-01T00:00:00+00:00";
 pub fn generate(cell: &Cell, source: &[u8]) -> Result<Vec<u8>, String> {
     match cell.id {
         "text-page" => build_text_page(source),
+        // Defect cells: build the faithful page, then apply one deterministic
+        // container mutation. The embedded content streams stay intact.
+        id if id.starts_with("text-page-") => {
+            let defect = Defect::from_id(id).ok_or_else(|| format!("unknown cell {id}"))?;
+            let clean = build_text_page(source)?;
+            Ok(defect.apply(&clean))
+        }
         other => Err(format!("cell {other} is not implemented")),
     }
 }

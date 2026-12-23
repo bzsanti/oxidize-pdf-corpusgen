@@ -57,14 +57,13 @@ a specific extraction or recovery path in the parser. The question it answers:
    reference decoder/OCR — never by oxidize-pdf certifying its own fixture.
    When the grid grows, pdfium/veraPDF join as independent validators.
 
-Determinism: generation pins the logical creation date, so all non-clock bytes
-are stable. Byte-identical **regeneration across runs** is blocked by
+Determinism: each artifact is sealed once at generation (the manifest binds its
+sha256), and defect mutations are pure functions of the clean bytes (determinism
+covered by unit tests). Byte-identical **regeneration across runs** of the same
+cell is still blocked by
 [oxidizePdf#962](https://github.com/bzsanti/oxidizePdf/issues/962) (every public
-save path re-stamps `ModDate` at write time). Until a text-bearing cell exists
-there is nothing to regenerate; when it lands, artifacts are sealed once at
-generation time (the manifest binds their sha256) and the cross-run check is
-added to `tests/smoke.rs` as `#[ignore]`d against that issue rather than quietly
-dropped.
+save path re-stamps `ModDate` at write time), so `tests/smoke.rs` carries the
+cross-run check as `#[ignore]`d against that issue rather than dropping it.
 
 ## Using it
 
@@ -168,9 +167,13 @@ recovery surface already lives in oxidize-pdf's `recovery` module, whose
    reading order. Remaining for "todo": embedded fonts incl. CJK, tables rebuilt
    as structure, equations/figures rendered from the image region (see blockers
    in *Using it*).
-2. **First defect/malformation cell** (`RebuildXRef` / `ExtractContent` targets):
-   degrade a known-good faithful page and assert the container breakage is what
-   the parser must recover from — only once step 1 proves a faithful extraction.
+2. **First defect cells** — **done** (`text-page-missing-eof`, `-truncated`,
+   `-corrupt-xref`, `-invalid-header` v0): a faithful page with one deterministic
+   *container* mutation (embedded content streams untouched), each mapped to an
+   oxidize-pdf `CorruptionType`/`RepairStrategy`. Note honestly: **qpdf is a
+   lenient structural oracle** — it flags `truncated` (exit 2) but tolerates the
+   others (exit 0/3); per-defect detection is measured on oxidize-pdf's own
+   `recovery` side (the benchmark), which is the point of the axis.
 3. **More variants**: container form (xref/object streams, linearized), text
    encoding, tagged structure — each justified by the oxidize-pdf capability it
    stresses.
