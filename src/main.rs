@@ -2,7 +2,7 @@
 //!
 //! CLI:
 //!   corpusgen cells
-//!   corpusgen wrap <cell-id> <input-image> <output-dir>
+//!   corpusgen wrap <cell-id> <input> <output-dir>
 //!   corpusgen check <output-dir> [--qpdf]
 use oxidize_pdf_corpusgen::manifest::{hex_sha256, FileRef, Manifest, OracleCheck, SourceRef};
 use oxidize_pdf_corpusgen::{cells, manifest};
@@ -12,7 +12,7 @@ fn usage() -> ! {
     eprintln!(
         "usage:\n  \
          corpusgen cells\n  \
-         corpusgen wrap <cell-id> <input-image> <output-dir>\n  \
+         corpusgen wrap <cell-id> <input> <output-dir>\n  \
          corpusgen check <output-dir> [--qpdf]"
     );
     std::process::exit(2)
