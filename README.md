@@ -74,14 +74,27 @@ cargo run -- wrap <cell-id> <input> <out-dir>/
 cargo run -- check <out-dir>/ --qpdf
 ```
 
-`wrap` writes `document.pdf` + `manifest.json` into the output directory;
-`check` re-verifies every sealed sha256 (optionally through qpdf and records the
-result in the manifest).
+The first cell, **`text-page`**, turns a normalized **page spec** — a document's
+known text blocks with image-coordinate bounding boxes — into a PDF with a real,
+uncompressed text layer (standard font, positioned text operators). The pagespec
+is the license-neutral contract: a thin dev-side extractor produces it from a
+corpus annotation (SROIE/CORD/OmniDocBench), and the cell never sees third-party
+image bytes, so provenance stays explicit and the generator stays free of corpus
+codecs.
 
-The cell catalogue is **currently empty**: no cell yet produces a text-extractable
-PDF. The first cell must land the content-reconstruction pipeline described
-below; until then `wrap` reports that no cell is implemented rather than emitting
-an image-only PDF that exercises nothing.
+```sh
+cat > page.json <<'JSON'
+{"width":300,"height":400,"blocks":[
+  {"text":"ACME CAFE","bbox":[20,20,160,40],"category":"title"},
+  {"text":"Total 12.50","bbox":[20,360,180,378]}]}
+JSON
+cargo run -- wrap text-page page.json out/invoice-001/
+cargo run -- check out/invoice-001/ --qpdf
+```
+
+`wrap text-page` is wired; what is **not yet** wired is the SROIE-parquet →
+pagespec extractor, which needs a parquet reader dependency (an open decision,
+see roadmap). Until that lands, pagespecs are authored or produced out-of-band.
 
 ## Cell model (target)
 
@@ -117,16 +130,20 @@ recovery surface already lives in oxidize-pdf's `recovery` module, whose
 
 ## Roadmap (each axis needs its evidence case)
 
-1. **Content-reconstruction pipeline**: read a corpus page's annotation (text +
-   boxes + order — the OmniDocBench v1.6 / SROIE / CORD shapes) and emit the
-   clean text-bearing PDF. This is the first cell; nothing else is meaningful
-   before it.
-2. **First defect cell** (`RebuildXRef` / `ExtractContent` targets), only once
-   step 1 can prove a known text extraction to degrade from.
-3. **CI**: generate a repo-owned synthetic document image (a tiny Rust example
-   from the `image` dev-dependency), wrap it, run `check --qpdf`, and *assert the
-   oracle actually ran* (a sealed `passed: true`, not a silent skip), so the
-   structure-oracle path is exercised on every push.
+1. **Content-reconstruction cell** — **done** (`text-page` v0): a normalized
+   pagespec → a clean, uncompressed text-bearing PDF, sealed manifest, qpdf
+   oracle verified in tests and CLI.
+2. **SROIE → pagespec extractor** — the feedstock step. Needs a **parquet reader
+   dependency** (decision pending; SROIE ships only parquet, ~0.5 GB). Emits
+   pagespec JSON outside the repo (derived data, never committed); the cell then
+   wraps real receipt content.
+3. **First defect cell** (`RebuildXRef` / `ExtractContent` targets): degrade a
+   known-good text-page and assert the container malformation is what the parser
+   must recover from — only once step 1/2 can prove a known text extraction.
+4. **CI**: generate a repo-owned synthetic **pagespec** (a committed Rust
+   example, no third-party bytes), `wrap text-page`, run `check --qpdf`, and
+   *assert the oracle actually ran* (a sealed `passed: true`, not a silent
+   skip), so the structure-oracle path is exercised on every push.
 
 ## License
 

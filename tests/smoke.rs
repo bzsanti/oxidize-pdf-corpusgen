@@ -1,26 +1,30 @@
-//! Invariants of the current (pre-cell) state.
+//! End-to-end of the first content-reconstruction cell + the catalogue rules.
 //!
-//! The catalogue is deliberately empty: oxidize-pdf is an extraction library,
-//! not an OCR engine, so an image-only page exercises no extraction path and the
-//! old `jpeg-image-page` cell was retired. These tests guard the rule that the
-//! build advertises nothing it cannot do (#903/#931) and that the sealed run
-//! manifest — the audit unit — still round-trips.
+//! The assertions that hold today: the catalogue lists only buildable cells;
+//! the retired image-only cell is not advertised; and `text-page` turns a known
+//! page-spec into a PDF whose content layer carries the exact ground-truth
+//! strings (verified against the raw PDF bytes, not via oxidize-pdf's own
+//! extractor — the library under test never certifies its own fixture).
 //!
-//! When the first text-bearing cell lands, add here:
-//!   * its wrap + structure assertions,
-//!   * a `#[ignore]`d byte-regeneration check cross-referenced to
-//!     oxidizePdf#962 (public save paths re-stamp `ModDate`, so cross-run
-//!     determinism is not yet reachable through the public API).
+//! When cross-run byte-determinism becomes reachable, add here a `#[ignore]`d
+//! regeneration check cross-referenced to oxidizePdf#962.
 
 #[test]
-fn catalogue_advertises_only_implemented_cells() {
-    // Empty today; must never contain a cell that cannot actually be built.
-    // A new entry is only valid together with a working `generate` branch.
+fn catalogue_lists_only_buildable_cells() {
+    assert!(
+        !oxidize_pdf_corpusgen::cells::CELLS.is_empty(),
+        "at least one cell is implemented"
+    );
     for cell in oxidize_pdf_corpusgen::cells::CELLS {
-        assert!(!cell.id.is_empty(), "every listed cell needs an id");
+        assert!(!cell.id.is_empty() && !cell.version.is_empty());
         assert!(
             !cell.justification.is_empty(),
-            "cell {} must state the extraction/recovery capability it stresses",
+            "cell {} must state the capability it stresses",
+            cell.id
+        );
+        assert!(
+            !cell.accepts.is_empty(),
+            "cell {} must declare its input shape",
             cell.id
         );
     }
@@ -31,16 +35,60 @@ fn catalogue_advertises_only_implemented_cells() {
 }
 
 #[test]
-fn unimplemented_cell_reports_honestly() {
+fn unknown_cell_reports_honestly() {
     let cell = oxidize_pdf_corpusgen::cells::Cell {
-        id: "placeholder",
+        id: "not-a-real-cell",
         version: "0",
-        accepts: &["annotation"],
+        accepts: &["pagespec-json"],
         justification: "temporary: exercises the honest not-implemented path",
     };
-    let err = oxidize_pdf_corpusgen::cells::generate(&cell, b"source")
-        .expect_err("no text-bearing cell is implemented yet");
+    let err = oxidize_pdf_corpusgen::cells::generate(&cell, b"{}")
+        .expect_err("unimplemented cells must be rejected");
     assert!(err.contains("not implemented"), "unexpected error: {err}");
+}
+
+#[test]
+fn text_page_places_the_known_strings() {
+    // A small synthetic receipt page (self-authored, not SROIE bytes): the point
+    // is to prove the cell emits a recoverable text layer at the given boxes.
+    let spec = serde_json::json!({
+        "width": 300.0,
+        "height": 400.0,
+        "blocks": [
+            { "text": "ACME CAFE", "bbox": [20.0, 20.0, 160.0, 40.0], "category": "title" },
+            { "text": "Total 12.50", "bbox": [20.0, 360.0, 180.0, 378.0], "category": "total" },
+            { "text": "Tax 1.10", "bbox": [170.0, 360.0, 280.0, 378.0] }
+        ]
+    });
+    let source = serde_json::to_vec(&spec).expect("serialize pagespec");
+    let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
+
+    let pdf = oxidize_pdf_corpusgen::cells::generate(cell, &source).expect("generate");
+    assert!(pdf.starts_with(b"%PDF"), "output is a PDF");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        text.contains("BT") && text.contains("Tj"),
+        "has a text layer"
+    );
+
+    // Content preservation: every ground-truth string is present verbatim in the
+    // raw bytes (the WinAnsi literal path does not re-encode Latin-1 text).
+    for expected in ["ACME CAFE", "Total 12.50", "Tax 1.10"] {
+        assert!(
+            pdf.windows(expected.len())
+                .any(|w| w == expected.as_bytes()),
+            "block text {expected:?} must appear in the PDF content stream"
+        );
+    }
+}
+
+#[test]
+fn empty_pagespec_is_rejected() {
+    // A page with no content is the retired image-only failure in disguise.
+    let bad = br#"{"width":100.0,"height":100.0,"blocks":[]}"#;
+    let cell = oxidize_pdf_corpusgen::cells::lookup("text-page").expect("text-page exists");
+    let err = oxidize_pdf_corpusgen::cells::generate(cell, bad).expect_err("empty is rejected");
+    assert!(err.contains("no text blocks"), "unexpected error: {err}");
 }
 
 #[test]
@@ -56,7 +104,7 @@ fn manifest_roundtrips_and_verifies() {
         schema: SCHEMA.to_string(),
         generator: "oxidize-pdf-corpusgen".into(),
         generator_version: "0.1.0".into(),
-        cell: "text-image-page".into(),
+        cell: "text-page".into(),
         cell_version: "0".into(),
         created_utc: "2026-01-01T00:00:00+00:00".into(),
         pinned_pdf_date: oxidize_pdf_corpusgen::cells::PINNED_PDF_DATE.into(),
@@ -79,7 +127,7 @@ fn manifest_roundtrips_and_verifies() {
         "sealed output must be intact"
     );
 
-    // Tamper detection: flipping a byte breaks the recorded sha256.
+    // Tamper detection: flipping bytes breaks the recorded sha256.
     std::fs::write(dir.join("document.pdf"), b"%PDF-1.4 tampered!!!").expect("tamper");
     let problems = read.verify_outputs(&dir);
     assert_eq!(problems.len(), 1, "tampered output must be flagged once");
