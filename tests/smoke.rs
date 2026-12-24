@@ -42,11 +42,22 @@ fn catalogue_lists_only_buildable_cells() {
             "cell {} must carry a corpus-model claim",
             cell.id
         );
-        // Both base families must be present for the model to hold.
+        // Every id must be either a defect-able base, a container variant, or a
+        // defect cell.
         assert!(
-            cells::BASE_IDS.contains(&cell.id) || cell.claim == "C3",
-            "non-base cells are defect cells"
+            cells::BASE_IDS.contains(&cell.id)
+                || cells::CONTAINER_VARIANTS.contains(&cell.id)
+                || cell.claim == "C3",
+            "cell {} is neither base, variant, nor defect",
+            cell.id
         );
+        if cells::CONTAINER_VARIANTS.contains(&cell.id) {
+            assert_eq!(cell.claim, "C1", "container variants stay in the C1 family");
+            assert!(
+                !cells::BASE_IDS.contains(&cell.id),
+                "container variants do not carry defects (one axis per cell)"
+            );
+        }
     }
     assert!(
         cells::lookup("jpeg-image-page").is_none(),
@@ -274,35 +285,114 @@ fn independent_oracle_passes_on_both_clean_bases() {
         let cell = cells::lookup(id).expect("base cell exists");
         let source = serde_json::to_vec(&tiny_spec()).unwrap();
         let art = cells::generate(cell, &source).expect("generate");
-
-        let dir =
-            std::env::temp_dir().join(format!("corpusgen-oracle-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let pdf = dir.join("document.pdf");
-        let spec = dir.join("page.json");
-        std::fs::write(&pdf, &art.bytes).expect("write pdf");
-        std::fs::write(&spec, serde_json::to_vec(&tiny_spec()).unwrap()).expect("write spec");
-
-        let out = std::process::Command::new(cells::venv_python().unwrap())
-            .arg(cells::repo_path("tools/oracle_pdfplumber.py"))
-            .arg(&pdf)
-            .arg(&spec)
-            .output()
-            .expect("oracle sidecar runs");
-        assert!(
-            out.status.success(),
-            "oracle could not run: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let verdict: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("oracle JSON verdict");
+        let verdict = oracle_verdict(&art.bytes, &tiny_spec());
         assert!(
             verdict["passed"].as_bool().unwrap_or(false),
             "oracle must pass {id}: {}",
             verdict["detail"].as_str().unwrap_or("?")
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+#[test]
+fn container_form_variants_emit_their_structure() {
+    // One WriterConfig axis per cell, asserted byte-level, with the classic
+    // baseline as the negative control (measured: the baseline carries no
+    // /Type /XRef, no /ObjStm, and only the font/image Flate streams).
+    if !cells::font_is_available() {
+        eprintln!("SKIP: pinned font absent (run fonts/download.sh)");
+        return;
+    }
+    let source = serde_json::to_vec(&tiny_spec()).unwrap();
+    let generate = |id: &str| {
+        cells::generate(cells::lookup(id).expect(id), &source)
+            .expect("generate")
+            .bytes
+    };
+
+    let baseline = String::from_utf8_lossy(&generate("text-page")).into_owned();
+    assert!(
+        !baseline.contains("/Type /XRef"),
+        "baseline uses classic xref"
+    );
+    assert!(
+        !baseline.contains("/ObjStm"),
+        "baseline has no object streams"
+    );
+    let baseline_flate = baseline.matches("/FlateDecode").count();
+
+    let xref = String::from_utf8_lossy(&generate("text-page-xref-stream")).into_owned();
+    assert!(
+        xref.contains("/Type /XRef"),
+        "xref-stream cell must write a /Type /XRef stream"
+    );
+
+    let objst = String::from_utf8_lossy(&generate("text-page-modern")).into_owned();
+    assert!(
+        objst.contains("/Type /ObjStm") && objst.contains("/Type /XRef"),
+        "modern cell must write both /Type /ObjStm and /Type /XRef"
+    );
+
+    let comp = String::from_utf8_lossy(&generate("text-page-compressed")).into_owned();
+    assert!(
+        comp.matches("/FlateDecode").count() > baseline_flate,
+        "compressed cell must add Flate streams beyond the baseline's font/image ones"
+    );
+    // Content moved INSIDE the compressed stream: the raw UTF-16BE hex text
+    // run is gone from the bytes (recoverability is what the oracle proves).
+    assert!(
+        !comp.contains(&utf16be_hex("ACME CAFE")),
+        "content stream is no longer plaintext"
+    );
+}
+
+#[test]
+fn independent_oracle_passes_on_container_variants() {
+    // The container form must not change the extraction truth: pdfplumber
+    // reads xref streams, object streams and Flate content streams and must
+    // still recover the pagespec. A failure here is a real corpus defect.
+    if !foreign_ready() {
+        return;
+    }
+    for id in [
+        "text-page-xref-stream",
+        "text-page-modern",
+        "text-page-compressed",
+    ] {
+        let cell = cells::lookup(id).expect(id);
+        let source = serde_json::to_vec(&tiny_spec()).unwrap();
+        let art = cells::generate(cell, &source).expect("generate");
+        let verdict = oracle_verdict(&art.bytes, &tiny_spec());
+        assert!(
+            verdict["passed"].as_bool().unwrap_or(false),
+            "oracle must pass {id}: {}",
+            verdict["detail"].as_str().unwrap_or("?")
+        );
+    }
+}
+
+/// Run the pinned pdfplumber sidecar over bytes + pagespec, returning the
+/// JSON verdict.
+fn oracle_verdict(pdf: &[u8], spec: &serde_json::Value) -> serde_json::Value {
+    let dir = std::env::temp_dir().join(format!("corpusgen-oracle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pdf_path = dir.join("document.pdf");
+    let spec_path = dir.join("page.json");
+    std::fs::write(&pdf_path, pdf).expect("write pdf");
+    std::fs::write(&spec_path, serde_json::to_vec(spec).unwrap()).expect("write spec");
+    let out = std::process::Command::new(cells::venv_python().unwrap())
+        .arg(cells::repo_path("tools/oracle_pdfplumber.py"))
+        .arg(&pdf_path)
+        .arg(&spec_path)
+        .output()
+        .expect("oracle sidecar runs");
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(
+        out.status.success(),
+        "oracle could not run: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("oracle JSON verdict")
 }
 
 #[test]

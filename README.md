@@ -163,7 +163,7 @@ wired only with evidence naming the parser capability it stresses:
 | typography | simple font, CID/Type0, missing widths | font and width reconstruction |
 | layout | flow order, absolute positioning, multi-column, reading order | element ordering (the #910-class) |
 | structure | untagged, marked-content, tagged `/StructTreeRoot` | semantic element extraction |
-| container | classic xref, xref stream, object streams, linearized, incremental update | xref / object-stream parsing |
+| container | classic xref (baseline), xref stream, object streams + Flate + 1.5 (as `text-page-modern`), Flate-only — **wired**; linearized, incremental update — planned | xref / object-stream parsing |
 | security | plain, RC4-40, AES-128 recipient | decryption path (coordinate after #642) |
 | defect | broken xref, dangling refs, bad `/Length`, truncated stream, corrupt header/EOF | recovery branches: `RebuildXRef`, `FixStructure`, `ExtractContent`, `ReconstructFragments` |
 
@@ -200,9 +200,13 @@ recovery surface already lives in oxidize-pdf's `recovery` module, whose
    lenient structural oracle** — it flags `truncated` (exit 2) but tolerates the
    others (exit 0/3); per-defect detection is measured on oxidize-pdf's own
    `recovery` side (the benchmark), which is the point of the axis.
-3. **More variants**: container form (xref/object streams, linearized), text
-   encoding, tagged structure — each justified by the oxidize-pdf capability it
-   stresses.
+3. **More variants**: container form — **partially done**
+   (`text-page-xref-stream`, `text-page-modern`, `text-page-compressed`, each
+   flipping one WriterConfig axis; measured caveat: `use_object_streams` alone
+   emits a container qpdf cannot open — see the 2026-12-24 evidence report —
+   so object-stream coverage rides the `modern()` combination). Remaining:
+   linearized, incremental (needs an append flow, not a flag), text encoding,
+   tagged structure — each justified by the oxidize-pdf capability it stresses.
 4. **CI**: build a committed synthetic pagespec, `wrap text-page`, run
    `check --qpdf`, and *assert the oracle actually ran* (a sealed `passed: true`,
    not a silent skip), so the structure-oracle path is exercised on every push.

@@ -42,10 +42,15 @@ A benchmark result may be phrased **only** against the claim its cells carry.
 | `text-page-missing-eof`, `-truncated`, `-corrupt-xref`, `-invalid-header` | oxidize-pdf + corpusgen mutation | C3 (over a C1 base) |
 | `foreign-text-page` | reportlab | C2 |
 | `foreign-text-page-missing-eof`, `-truncated`, `-corrupt-xref`, `-invalid-header` | reportlab + corpusgen mutation | C3 (over a C2 base) |
+| `text-page-xref-stream`, `text-page-modern`, `text-page-compressed` | oxidize-pdf (`WriterConfig` variants) | C1 (container-form axis) |
 
-Planned axes stay evidence-gated (README rule 3): container form
-(`WriterConfig` xref/object streams — C1-side until foreign bases can vary
-them), tagging, security, additional producers.
+Planned axes stay evidence-gated (README rule 3): **container form now wired
+on the C1 side** via `WriterConfig` — `text-page-xref-stream`,
+`text-page-modern` (xref + object streams + Flate), `text-page-compressed`;
+`use_object_streams` alone is invalid on the published writer (no `/Root`, see
+the 2026-12-24 evidence report) so object-stream coverage rides the modern
+combination. Remaining axes: tagging, security (RC4/AES), additional producers,
+linearized / incremental container form.
 
 ## Toolchain (pinned by file hash, license-neutral)
 

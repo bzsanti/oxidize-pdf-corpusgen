@@ -17,7 +17,7 @@ Branch `rescope/synthetic-text-pdfs`, base commit `1afd911`.
 
 - `cargo fmt --check` → clean.
 - `cargo clippy --all-targets -- -D warnings` → clean.
-- `cargo test` → lib 11 passed; smoke 12 passed; 1 ignored
+- `cargo test` → lib 11 passed; smoke 14 passed; 1 ignored
   (`regeneration_is_byte_deterministic`, still blocked on oxidizePdf#962 — the
   foreign family determinism is covered instead by
   `foreign_base_is_byte_deterministic`, passing).
@@ -88,6 +88,30 @@ repo). A requested oracle whose tool is absent makes `check` FAIL.
    tokens (`flow` + `11 Lift` → `flow11Lift`) and reported 3 false table-cell
    failures on p138. Fixed by treating tag boundaries as separators
    (`tools/oracle_pdfplumber.py`, `tools/render_reportlab.py`); rerun passed.
+
+## Container-form axis (added after the first evidence pass)
+
+Three C1 cells flip one `WriterConfig` field over the faithful oxidize-pdf
+page. e2e on p0/p138 with both oracles; artifact sha256 prefixes:
+
+| Cell | Flag(s) | Structure (byte-level) | qpdf | pdfplumber oracle | document.pdf (p0 / p138) |
+| --- | --- | --- | --- | --- | --- |
+| text-page-xref-stream | `use_xref_streams` | `/Type /XRef` | pass 0 | pass | `7a00766a67f78fd7` / `fafe04dbcf3c4fca` |
+| text-page-modern | xref+objstms+`compress_streams`, 1.5 | `/Type /XRef` + `/Type /ObjStm` | pass 0 | pass | `978dd340dc4f0720` / `8c588b4dc376131e` |
+| text-page-compressed | `compress_streams` | `/FlateDecode` count > baseline; plaintext hex gone | pass 0 | pass | `5cd360fae722c451` / `27bf71c3045a2f15` |
+
+Unit tests (`container_form_variants_emit_their_structure`,
+`independent_oracle_passes_on_container_variants`) carry the byte-level and
+oracle assertions; the classic baseline is the negative control (no `/Type
+/XRef`, no `/ObjStm`, 2 baseline `/FlateDecode` from font/image only).
+
+**Writer bug found by the independent oracle**: `use_object_streams` **alone**
+(classic xref table) emits a PDF that even qpdf rejects — `unable to find
+/Root dictionary`, exit 2. This is the circularity failure mode
+`docs/corpus-model.md` exists to catch: a round-trip against oxidize-pdf's own
+parser had no reason to surface it. Object-stream coverage therefore rides the
+`modern()` combination (`text-page-modern`), never the single flag. Candidate
+for an oxidize-pdf issue report (not filed — needs authorization).
 
 ## Not covered / still open
 

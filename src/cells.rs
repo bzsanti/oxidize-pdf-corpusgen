@@ -43,9 +43,20 @@ pub struct Cell {
     pub justification: &'static str,
 }
 
-/// Faithful-base cell ids. Every defect cell is `"<base>-<defect suffix>"`
-/// over one of these, so both structural families get the C3 axis.
+/// Faithful-base cell ids eligible to carry defect mutations. Every defect
+/// cell is `"<base>-<defect suffix>"` over one of these, so the C3 axis is
+/// reproducible on every producer family, never on one.
 pub const BASE_IDS: &[&str] = &["text-page", "foreign-text-page"];
+
+/// C1 container-form variants: same faithful content through the oxidize-pdf
+/// writer, one `WriterConfig` axis moved per cell (docs/corpus-model.md —
+/// container axis, evidence: oxidize-pdf `parser/xref.rs`,
+/// `parser/object_stream.rs`, and the `FlateDecode` stream path).
+pub const CONTAINER_VARIANTS: &[&str] = &[
+    "text-page-xref-stream",
+    "text-page-modern",
+    "text-page-compressed",
+];
 
 /// Implemented cells. Each addition must carry a justification naming the
 /// extraction or recovery branch it stresses and the real document need behind
@@ -139,6 +150,40 @@ pub const CELLS: &[Cell] = &[
         justification: "defect axis over a C2 base: reportlab-rendered page with \
             a broken %PDF signature (InvalidHeader / FixStructure).",
     },
+    Cell {
+        id: "text-page-xref-stream",
+        version: "0",
+        accepts: &["pagespec-json"],
+        claim: "C1",
+        justification: "container-form axis: same faithful page written with \
+            `use_xref_streams` — stresses the parser's cross-reference STREAM \
+            branch (`/Type /XRef`, oxidize-pdf parser/xref.rs), absent from the \
+            classic-table baseline.",
+    },
+    Cell {
+        id: "text-page-modern",
+        version: "0",
+        accepts: &["pagespec-json"],
+        claim: "C1",
+        justification: "container-form axis: same faithful page through \
+            `WriterConfig::modern()` — `/Type /XRef` streams + `/ObjStm` object \
+            streams + Flate content (PDF 1.5), the container shape of most \
+            modern producers; stresses oxidize-pdf parser/xref.rs + \
+            parser/object_stream.rs jointly. (Measured 2026-12-24: \
+            `use_object_streams` ALONE over a classic xref table produces a \
+            file even qpdf cannot open — no /Root — so the object-stream \
+            coverage rides the modern combination, not the single flag.)",
+    },
+    Cell {
+        id: "text-page-compressed",
+        version: "0",
+        accepts: &["pagespec-json"],
+        claim: "C1",
+        justification: "container-form axis: same faithful page with \
+            `compress_streams` — content streams under `/FlateDecode`, the form \
+            nearly all real-world PDFs use; the baseline emits them uncompressed \
+            on purpose, so this path was untested on the oxidize-pdf dialect.",
+    },
 ];
 
 pub fn lookup(id: &str) -> Option<&'static Cell> {
@@ -171,7 +216,31 @@ pub struct Artifact {
 pub fn generate(cell: &Cell, source: &[u8]) -> Result<Artifact, String> {
     let (base_id, defect) = resolve(cell.id)?;
     let (mut bytes, producer, pinned) = match base_id {
-        "text-page" => build_text_page(source)?,
+        "text-page" => build_text_page(source, classic_writer_config())?,
+        "text-page-xref-stream" => build_text_page(
+            source,
+            oxidize_pdf::writer::WriterConfig {
+                use_xref_streams: true,
+                ..classic_writer_config()
+            },
+        )?,
+        "text-page-modern" => build_text_page(
+            source,
+            oxidize_pdf::writer::WriterConfig {
+                use_xref_streams: true,
+                use_object_streams: true,
+                compress_streams: true,
+                pdf_version: "1.5".to_string(),
+                ..classic_writer_config()
+            },
+        )?,
+        "text-page-compressed" => build_text_page(
+            source,
+            oxidize_pdf::writer::WriterConfig {
+                compress_streams: true,
+                ..classic_writer_config()
+            },
+        )?,
         "foreign-text-page" => build_reportlab_page(source)?,
         other => return Err(format!("cell {other} is not implemented")),
     };
@@ -187,11 +256,17 @@ pub fn generate(cell: &Cell, source: &[u8]) -> Result<Artifact, String> {
     })
 }
 
-/// Map a cell id to (faithful base id, optional defect). Unknown ids are
-/// reported as not implemented — the catalogue rule.
+/// Map a cell id to (base builder id, optional defect). Unknown ids are
+/// reported as not implemented — the catalogue rule. Container variants are
+/// bases in their own right but do not carry defects (one axis per cell: a
+/// mutation over a non-default container would attribute the failure to
+/// neither).
 fn resolve(cell_id: &str) -> Result<(&'static str, Option<Defect>), String> {
-    if BASE_IDS.contains(&cell_id) {
-        let base = BASE_IDS.iter().find(|b| **b == cell_id).copied().unwrap();
+    if BASE_IDS.contains(&cell_id) || CONTAINER_VARIANTS.contains(&cell_id) {
+        let base = (BASE_IDS.iter().chain(CONTAINER_VARIANTS.iter()))
+            .find(|b| **b == cell_id)
+            .copied()
+            .unwrap();
         return Ok((base, None));
     }
     if let Some((base, defect)) = Defect::from_cell(cell_id, BASE_IDS) {
@@ -247,11 +322,24 @@ fn missing_font_error(path: &Path) -> String {
     )
 }
 
+/// The writer configuration of the faithful `text-page` baseline: uncompressed
+/// content streams so the layout is directly verifiable; container-form
+/// variants flip exactly one field of this.
+fn classic_writer_config() -> oxidize_pdf::writer::WriterConfig {
+    oxidize_pdf::writer::WriterConfig {
+        compress_streams: false,
+        ..Default::default()
+    }
+}
+
 /// text-page v0: place each block's content as live text, in reading order, with
 /// a pinned real font embedded (`/Type0` + `/ToUnicode`, so it is extractable).
 /// Full fidelity (script-specific fonts, tables rebuilt as structure, equations
 /// rendered) is the roadmap; this lays the extractable baseline faithfully.
-fn build_text_page(source: &[u8]) -> Result<(Vec<u8>, Producer, &'static str), String> {
+fn build_text_page(
+    source: &[u8],
+    config: oxidize_pdf::writer::WriterConfig,
+) -> Result<(Vec<u8>, Producer, &'static str), String> {
     let spec = PageSpec::from_json(source)?;
 
     let path = font_path();
@@ -303,12 +391,8 @@ fn build_text_page(source: &[u8]) -> Result<(Vec<u8>, Producer, &'static str), S
     }
     doc.add_page(page);
 
-    // Emit the content stream uncompressed so the layout is directly verifiable;
-    // stream compression is a later container-axis variant.
-    let config = oxidize_pdf::writer::WriterConfig {
-        compress_streams: false,
-        ..Default::default()
-    };
+    // Content-stream encoding is decided by the caller's config (the baseline
+    // keeps streams uncompressed so the layout is directly verifiable).
     let bytes = doc
         .to_bytes_with_config(config)
         .map_err(|e| format!("save: {e}"))?;
