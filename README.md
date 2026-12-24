@@ -55,7 +55,9 @@ a specific extraction or recovery path in the parser. The question it answers:
    structural validity (a missing tool is recorded as *skipped*, never as pass);
    extraction correctness is graded against the source annotation and a
    reference decoder/OCR — never by oxidize-pdf certifying its own fixture.
-   When the grid grows, pdfium/veraPDF join as independent validators.
+   Implemented as `check --oracle`: a pinned `pdfplumber`/`pdfminer.six`
+   sidecar compares the sealed PDF's text layer against the pagespec
+   (`tools/`, see `docs/corpus-model.md`); pdfium/veraPDF can join later.
 
 Determinism: each artifact is sealed once at generation (the manifest binds its
 sha256), and defect mutations are pure functions of the clean bytes (determinism
@@ -70,7 +72,8 @@ cross-run check as `#[ignore]`d against that issue rather than dropping it.
 ```sh
 cargo run -- cells
 cargo run -- wrap <cell-id> <input> <out-dir>/
-cargo run -- check <out-dir>/ --qpdf
+cargo run -- check <out-dir>/ --qpdf --oracle
+bash tools/setup.sh   # pinned Python toolchain: reportlab producer + pdfplumber oracle
 ```
 
 The first cell, **`text-page`**, turns a normalized **pagespec** into a PDF. The
@@ -107,6 +110,18 @@ extractable. Verified against real OmniDocBench pages: a Chinese text page
 (247 CJK code points, `/FontFile2`), an English page with two tables (66 in-page
 rectangles, no off-page overflow) and figures (image XObjects) — all qpdf exit 0.
 
+**`foreign-text-page` (C2)** renders the *same* pagespec through reportlab via
+the pinned sidecar (`tools/render_reportlab.py`): reportlab's own TTFont
+subsetter and encoding choices — for ASCII it even picks a simple
+`/Subtype /TrueType` face where oxidize-pdf writes `/Type0 /Identity-H`, which
+is exactly the dialect diversity the corpus needed. Its bases are additionally
+byte-deterministic today (reportlab invariant mode pins date + ID; the
+oxidize-pdf bases remain blocked on #962). Every clean base — from either
+producer — must pass the independent pdfplumber text oracle before it is
+trusted: `check --qpdf --oracle`; a requested oracle whose tool is absent fails
+the check (skipped is never pass). Defect cells record oracle results without
+gating: their acceptance is scored on oxidize-pdf's recovery side.
+
 Generation inputs resolved by env (all live outside git, rule 1):
 
 - embedded font: `CORPUSGEN_FONT`, else `fonts/files/<pinned>` (`fonts/download.sh`).
@@ -126,6 +141,15 @@ Still open for full fidelity (each a new versioned cell, not a mutation):
   faithful, exact column geometry approximate).
 
 The pagespec stays the neutral contract, so CORD/SROIE feed the same cells later.
+
+## Corpus model
+
+`docs/corpus-model.md` is authoritative for what sealed artifacts may be
+claimed: **C1** internal consistency (base written by oxidize-pdf itself),
+**C2** producer robustness (foreign base written by reportlab), **C3**
+container recovery (deterministic mutations over both families). Every cell
+id maps to its claim; a benchmark result is only phrased against the claims
+its cells carry.
 
 ## Cell model (target)
 
@@ -167,9 +191,11 @@ recovery surface already lives in oxidize-pdf's `recovery` module, whose
    reading order. Remaining for "todo": embedded fonts incl. CJK, tables rebuilt
    as structure, equations/figures rendered from the image region (see blockers
    in *Using it*).
-2. **First defect cells** — **done** (`text-page-missing-eof`, `-truncated`,
-   `-corrupt-xref`, `-invalid-header` v0): a faithful page with one deterministic
-   *container* mutation (embedded content streams untouched), each mapped to an
+2. **First defect cells** — **done**, on **both** base families:
+   `text-page-{missing-eof,truncated,corrupt-xref,invalid-header}` (C3 over C1)
+   and `foreign-text-page-{…}` (C3 over C2): a faithful page with one
+   deterministic *container* mutation (embedded content streams untouched),
+   each mapped to an
    oxidize-pdf `CorruptionType`/`RepairStrategy`. Note honestly: **qpdf is a
    lenient structural oracle** — it flags `truncated` (exit 2) but tolerates the
    others (exit 0/3); per-defect detection is measured on oxidize-pdf's own
