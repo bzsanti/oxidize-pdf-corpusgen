@@ -1,0 +1,23 @@
+# Pinned toolchain for corpusgen's foreign base family and the independent
+# text-layer oracle. This is the full dependency closure, not just the two
+# direct imports: reproducibility of the SEALED corpus is the requirement
+# (reruns must reproduce identical artifact bytes), and that holds wherever
+# the generator runs — pinning, not CI, is the guarantee. Every manifest/v1
+# records the sha256 of this file.
+#
+# Materialize with:
+#   python3 -m venv tools/.venv
+#   tools/.venv/bin/pip install -r tools/requirements.txt
+#
+# Licenses: reportlab BSD-3; pdfplumber + pdfminer.six MIT; pypdfium2 Apache-2.0
+# bindings (PDFium is Apache-2.0); Pillow MIT-CMU; cryptography Apache-2.0/BSD.
+# None of these toolchains' code is redistributed here (see README rule 1).
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==51.0.1
+pdfminer.six==20260107
+pdfplumber==0.11.11
+pillow==13.0.0
+pycparser==3.12
+pypdfium2==5.16.0
+reportlab==5.2.0
