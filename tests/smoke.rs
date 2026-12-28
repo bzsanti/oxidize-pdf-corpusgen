@@ -9,6 +9,40 @@
 //! own extractor — the library under test never certifies its own fixture.
 
 use oxidize_pdf_corpusgen::cells;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Test fixture directory that cleans itself up on every exit path, including
+/// assertion panics (unlike a trailing `remove_dir_all` that panics skip).
+/// Unique per invocation: tests run in parallel inside one process, so PID
+/// alone is not enough to keep their fixtures apart.
+struct TempDirGuard(std::path::PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let pid = std::process::id();
+        loop {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("{}-{}-{}", prefix, pid, seq));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("temp dir: {e}"),
+            }
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
 
 fn tiny_spec() -> serde_json::Value {
     serde_json::json!({
@@ -145,6 +179,29 @@ fn table_block_becomes_real_table_structure() {
         "table draws cell rectangles"
     );
     for s in ["H1", "a", "b"] {
+        assert!(text.contains(&utf16be_hex(s)), "cell text {s:?} present");
+    }
+}
+
+#[test]
+fn ragged_table_rows_are_normalized_for_the_writer() {
+    // OmniDocBench p11 and 85 other GT pages have rows whose colspan sum is
+    // smaller than the table width (spans / missing cells); oxidize-pdf's
+    // Table::add_custom_row rejects them unless padded to a rectangular grid.
+    if !cells::font_is_available() {
+        eprintln!("SKIP: pinned font absent (run fonts/download.sh)");
+        return;
+    }
+    let spec = serde_json::json!({
+        "page_id": "t", "width": 400.0, "height": 200.0,
+        "blocks": [ { "order": 0, "kind": "table", "bbox": [20.0, 20.0, 380.0, 160.0],
+            "html": "<table><tr><td colspan=\"3\">wide</td></tr><tr><td>left</td><td>right</td></tr></table>" } ]
+    });
+    let cell = cells::lookup("text-page").expect("text-page exists");
+    let art = cells::generate(cell, &serde_json::to_vec(&spec).unwrap())
+        .expect("ragged table rows must be padded, not rejected");
+    let text = String::from_utf8_lossy(&art.bytes);
+    for s in ["wide", "left", "right"] {
         assert!(text.contains(&utf16be_hex(s)), "cell text {s:?} present");
     }
 }
@@ -295,6 +352,107 @@ fn independent_oracle_passes_on_both_clean_bases() {
 }
 
 #[test]
+fn foreign_multiline_block_passes_independent_oracle() {
+    // OmniDocBench p732 exposed reportlab drawString passing embedded '\n'
+    // into a Tj string: pdfplumber recovered it as NUL and broke GT truth.
+    if !foreign_ready() {
+        return;
+    }
+    let mut spec = tiny_spec();
+    spec["blocks"][1]["text"] =
+        serde_json::json!("·First line of a multi-line block.\n·Second line of the same block.");
+    let cell = cells::lookup("foreign-text-page").expect("foreign-text-page exists");
+    let art = cells::generate(cell, &serde_json::to_vec(&spec).unwrap()).expect("generate");
+    let verdict = oracle_verdict(&art.bytes, &spec);
+    assert!(
+        verdict["passed"].as_bool().unwrap_or(false),
+        "oracle must pass multi-line foreign text: {}",
+        verdict["detail"].as_str().unwrap_or("?")
+    );
+}
+
+#[test]
+fn long_block_is_scaled_to_fit_its_available_width() {
+    // OmniDocBench GT blocks near the right page edge can hold much more text
+    // than fits at the nominal box font size. Without scaling, pdfplumber clips
+    // the overflowing tail and the independent oracle fails on both producers.
+    if !foreign_ready() {
+        return;
+    }
+    let mut spec = tiny_spec();
+    spec["width"] = serde_json::json!(200.0);
+    spec["height"] = serde_json::json!(200.0);
+    spec["blocks"] = serde_json::json!([
+        { "order": 0, "kind": "text", "bbox": [150.0, 10.0, 196.0, 40.0],
+          "text": "中文长文本块靠右边缘必须缩放以完整提取" }
+    ]);
+    for id in ["text-page", "foreign-text-page"] {
+        let cell = cells::lookup(id).expect("base cell exists");
+        let art = cells::generate(cell, &serde_json::to_vec(&spec).unwrap()).expect("generate");
+        let verdict = oracle_verdict(&art.bytes, &spec);
+        assert!(
+            verdict["passed"].as_bool().unwrap_or(false),
+            "oracle must recover the scaled block in {id}: {}",
+            verdict["detail"].as_str().unwrap_or("?")
+        );
+    }
+}
+
+#[test]
+fn oracle_decodes_html_entities_in_table_cells() {
+    // OmniDocBench table HTML carries entities (&gt;, &amp;, &#x27;) which both
+    // producers decode to visible characters; the oracle must compare against
+    // that same visible text rather than the raw entity spelling.
+    if !foreign_ready() {
+        return;
+    }
+    let mut spec = tiny_spec();
+    spec["blocks"] = serde_json::json!([
+        { "order": 0, "kind": "table", "bbox": [20.0, 20.0, 180.0, 60.0],
+          "html": "<table><tr><td>t &gt; 0</td><td>A &amp; B</td></tr></table>" }
+    ]);
+    for id in ["text-page", "foreign-text-page"] {
+        let cell = cells::lookup(id).expect("base cell exists");
+        let art = cells::generate(cell, &serde_json::to_vec(&spec).unwrap()).expect("generate");
+        let verdict = oracle_verdict(&art.bytes, &spec);
+        assert!(
+            verdict["passed"].as_bool().unwrap_or(false),
+            "oracle must decode HTML entities in {id}: {}",
+            verdict["detail"].as_str().unwrap_or("?")
+        );
+    }
+}
+
+#[test]
+fn adjacent_columns_do_not_interleave() {
+    // Scaling to the page right edge is not enough: two narrow columns whose
+    // runs cross their bboxes get interleaved by pdfplumber's line grouping.
+    // Each block must fit its own box width (the column boundary).
+    if !foreign_ready() {
+        return;
+    }
+    let mut spec = tiny_spec();
+    spec["width"] = serde_json::json!(200.0);
+    spec["height"] = serde_json::json!(100.0);
+    spec["blocks"] = serde_json::json!([
+        { "order": 0, "kind": "text", "bbox": [10.0, 10.0, 60.0, 40.0],
+          "text": "左列中文长文本块不能越界到右列" },
+        { "order": 1, "kind": "text", "bbox": [70.0, 10.0, 120.0, 40.0],
+          "text": "右列中文长文本块不能越界到左列" }
+    ]);
+    for id in ["text-page", "foreign-text-page"] {
+        let cell = cells::lookup(id).expect("base cell exists");
+        let art = cells::generate(cell, &serde_json::to_vec(&spec).unwrap()).expect("generate");
+        let verdict = oracle_verdict(&art.bytes, &spec);
+        assert!(
+            verdict["passed"].as_bool().unwrap_or(false),
+            "oracle must keep both columns separate in {id}: {}",
+            verdict["detail"].as_str().unwrap_or("?")
+        );
+    }
+}
+
+#[test]
 fn container_form_variants_emit_their_structure() {
     // One WriterConfig axis per cell, asserted byte-level, with the classic
     // baseline as the negative control (measured: the baseline carries no
@@ -374,10 +532,9 @@ fn independent_oracle_passes_on_container_variants() {
 /// Run the pinned pdfplumber sidecar over bytes + pagespec, returning the
 /// JSON verdict.
 fn oracle_verdict(pdf: &[u8], spec: &serde_json::Value) -> serde_json::Value {
-    let dir = std::env::temp_dir().join(format!("corpusgen-oracle-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let pdf_path = dir.join("document.pdf");
-    let spec_path = dir.join("page.json");
+    let dir = TempDirGuard::new("corpusgen-oracle");
+    let pdf_path = dir.path().join("document.pdf");
+    let spec_path = dir.path().join("page.json");
     std::fs::write(&pdf_path, pdf).expect("write pdf");
     std::fs::write(&spec_path, serde_json::to_vec(spec).unwrap()).expect("write spec");
     let out = std::process::Command::new(cells::venv_python().unwrap())
@@ -386,7 +543,6 @@ fn oracle_verdict(pdf: &[u8], spec: &serde_json::Value) -> serde_json::Value {
         .arg(&spec_path)
         .output()
         .expect("oracle sidecar runs");
-    std::fs::remove_dir_all(&dir).ok();
     assert!(
         out.status.success(),
         "oracle could not run: {}",
@@ -414,10 +570,9 @@ fn manifest_roundtrips_and_verifies() {
         hex_sha256, FileRef, Manifest, Producer, SourceRef, SCHEMA,
     };
 
-    let dir = std::env::temp_dir().join(format!("corpusgen-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDirGuard::new("corpusgen-test");
     let pdf = b"%PDF-1.4 stub for manifest test";
-    std::fs::write(dir.join("document.pdf"), pdf).expect("write stub");
+    std::fs::write(dir.path().join("document.pdf"), pdf).expect("write stub");
 
     let manifest = Manifest {
         schema: SCHEMA.to_string(),
@@ -446,35 +601,31 @@ fn manifest_roundtrips_and_verifies() {
         }],
         oracles: vec![],
     };
-    manifest.write(&dir).expect("write manifest");
+    manifest.write(dir.path()).expect("write manifest");
 
-    let read = Manifest::read(&dir).expect("manifest parses and schema matches");
+    let read = Manifest::read(dir.path()).expect("manifest parses and schema matches");
     assert_eq!(read.producer.tool, "reportlab");
     assert_eq!(read.mutation.as_deref(), Some("truncated"));
     assert!(
-        read.verify_outputs(&dir).is_empty(),
+        read.verify_outputs(dir.path()).is_empty(),
         "sealed output must be intact"
     );
 
     // Tamper detection: flipping bytes breaks the recorded sha256.
-    std::fs::write(dir.join("document.pdf"), b"%PDF-1.4 tampered!!!").expect("tamper");
-    let problems = read.verify_outputs(&dir);
+    std::fs::write(dir.path().join("document.pdf"), b"%PDF-1.4 tampered!!!").expect("tamper");
+    let problems = read.verify_outputs(dir.path());
     assert_eq!(problems.len(), 1, "tampered output must be flagged once");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn v0_manifests_are_rejected_honestly() {
-    let dir = std::env::temp_dir().join(format!("corpusgen-v0-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDirGuard::new("corpusgen-v0");
     std::fs::write(
-        dir.join("manifest.json"),
+        dir.path().join("manifest.json"),
         br#"{"schema":"oxidize-pdf-corpusgen/manifest/v0"}"#,
     )
     .expect("write");
-    let err = oxidize_pdf_corpusgen::manifest::Manifest::read(&dir)
+    let err = oxidize_pdf_corpusgen::manifest::Manifest::read(dir.path())
         .expect_err("v0 must not be silently accepted");
     assert!(err.contains("manifest/v0"), "unexpected error: {err}");
-    std::fs::remove_dir_all(&dir).ok();
 }

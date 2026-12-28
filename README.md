@@ -100,10 +100,15 @@ cargo run -- check out/page-001/ --qpdf
 
 **Status of `text-page`:** each block is laid as *live* PDF text (text, else
 `latex`, else the visible text of a table `html`), in reading order, at its box,
-with a real embedded font; **tables** are rebuilt as genuine PDF table structure
-(rows/cells with colspan/rowspan, via the in-repo `html_table` parser) sized to
-their original footprint; and **equations/figures** are reconstructed as faithful
-image crops of the source page (decode → crop → PNG → image XObject at the box).
+with a real embedded font; control characters are sanitized, logical lines are
+joined into one text run per block/cell, and the font is scaled down to fit the
+available width so nearby blocks and columns do not overlap in extracted text
+(`src/layout.rs`, mirrored with exact TTFont metrics in
+`tools/render_reportlab.py` for C2); **tables** are rebuilt as genuine PDF table
+structure (a rectangular grid normalized from the GT HTML's colspan/rowspan via
+the in-repo `html_table` parser) sized to their original footprint; and
+**equations/figures** are reconstructed as faithful image crops of the source
+page (decode → crop → PNG → image XObject at the box).
 Because the font is Unicode-keyed, text is written as code points (`<4F60597D>
 Tj`) inside a `/Type0 /Identity-H` face with a `/ToUnicode` CMap — genuinely
 extractable. Verified against real OmniDocBench pages: a Chinese text page

@@ -8,5 +8,6 @@
 pub mod cells;
 pub mod defect;
 pub mod html_table;
+pub mod layout;
 pub mod manifest;
 pub mod pagespec;

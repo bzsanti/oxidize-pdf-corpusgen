@@ -36,6 +36,21 @@ from reportlab.pdfgen import canvas as rl_canvas  # noqa: E402
 FONT_NAME = "CellFont"
 
 
+def single_line(text):
+    """Sanitize control chars (pdfminer maps '\\t' to NUL) and join lines."""
+    clean = "".join(" " if ch in "\t\r\x00" else ch for ch in text)
+    return " ".join(line.strip() for line in clean.splitlines())
+
+
+def fit_single_line(text, avail_w, preferred):
+    """Largest font size <= preferred (min 2.0) whose single line fits avail_w."""
+    fs = max(preferred, 2.0)
+    avail_w = max(avail_w, 10.0)
+    while pdfmetrics.stringWidth(text, FONT_NAME, fs) > avail_w and fs > 2.0:
+        fs = max(fs * 0.9, 2.0)
+    return fs
+
+
 def norm_box(bbox, page_h):
     """Top-left px bbox -> (x, pdf_y_bottom, w, h) in PDF user space (1 px = 1 pt)."""
     x0, y0, x1, y1 = bbox
@@ -156,7 +171,16 @@ def draw_table(c, page_h, bbox, html):
     if w <= 0 or h <= 0:
         return False
     cw, rh = w / m, h / n
-    fs = min(max(h / n, 4.0), 18.0) * 0.7
+    clean = [[single_line(t) for t in row] for row in grid]
+    # One font size for the whole table: every cell fits its equal-width column
+    # as a single text run, so adjacent columns never overlap in extraction.
+    fs = min(max(rh, 4.0), 18.0) * 0.7
+    while any(
+        pdfmetrics.stringWidth(t, FONT_NAME, fs) > cw - 4.0
+        for row in clean
+        for t in row
+    ) and fs > 2.0:
+        fs = max(fs * 0.9, 2.0)
     c.setFont(FONT_NAME, fs)
     c.setLineWidth(0.5)
     # Grid lines (reportlab draws them as its own content-stream objects).
@@ -166,13 +190,10 @@ def draw_table(c, page_h, bbox, html):
     for j in range(m + 1):
         xx = x + j * cw
         c.line(xx, y, xx, y + h)
-    for r, row in enumerate(grid):
-        for j, text in enumerate(row):
-            if not text:
-                continue
-            tx = x + j * cw + 2.0
-            ty = y + h - (r + 1) * rh + max(rh * 0.25, 2.0)
-            c.drawString(tx, ty, text)
+    for r, row in enumerate(clean):
+        for j, t in enumerate(row):
+            if t:
+                c.drawString(x + j * cw + 2.0, y + h - (r + 1) * rh + max(rh * 0.25, 2.0), t)
     return True
 
 
@@ -227,13 +248,17 @@ def main():
         if kind == "table" and block.get("html"):
             if draw_table(c, page_h, bbox, block["html"]):
                 continue
-        text = block_content(block).strip()
-        if not text:
+        line = single_line(block_content(block)).strip()
+        if not line:
             continue
-        fs = min(max((bbox[3] - bbox[1]) * 0.8, 4.0), 24.0)
+        box_h = max(bbox[3] - bbox[1], 0.0)
+        fs = fit_single_line(
+            line,
+            min(bbox[2] - bbox[0], page_w - bbox[0]) - 4.0,
+            min(max(box_h * 0.8, 4.0), 24.0),
+        )
         c.setFont(FONT_NAME, fs)
-        # Baseline at the block's lower edge, matching pagespec.baseline_y.
-        c.drawString(bbox[0], page_h - bbox[3] + 2.0, text)
+        c.drawString(bbox[0], page_h - bbox[3] + 2.0, line)
 
     c.showPage()
     c.save()

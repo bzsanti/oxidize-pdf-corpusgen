@@ -84,12 +84,6 @@ impl PageSpec {
         Ok(spec)
     }
 
-    /// Baseline Y (PDF space, bottom-left origin) for a block's lower edge.
-    pub(crate) fn baseline_y(&self, bbox: &[f64; 4]) -> f64 {
-        let y1 = bbox[3];
-        (self.height - y1).max(0.0) + 2.0
-    }
-
     /// Font size from the box height, clamped to a plausible line range.
     pub(crate) fn font_size(bbox: &[f64; 4]) -> f64 {
         let h = (bbox[3] - bbox[1]).max(0.0) * 0.8;

@@ -380,13 +380,14 @@ fn build_text_page(
         }
         let content = block_content(block);
         let Some(content) = content else { continue };
+        let avail_w = (block.bbox[2] - block.bbox[0]).min(spec.width - block.bbox[0]) - 4.0;
+        let (fs, line) =
+            crate::layout::fit_single_line(&content, avail_w, PageSpec::font_size(&block.bbox));
+        let y = spec.height - block.bbox[3] + 2.0;
         page.text()
-            .set_font(
-                Font::Custom("CellFont".into()),
-                PageSpec::font_size(&block.bbox),
-            )
-            .at(block.bbox[0], spec.baseline_y(&block.bbox))
-            .write(&content)
+            .set_font(Font::Custom("CellFont".into()), fs)
+            .at(block.bbox[0], y.max(0.0))
+            .write(&line)
             .map_err(|e| format!("write: {e}"))?;
     }
     doc.add_page(page);
@@ -448,8 +449,16 @@ fn build_reportlab_page(source: &[u8]) -> Result<(Vec<u8>, Producer, &'static st
             out.status.code()
         ));
     }
-    let meta: serde_json::Value = serde_json::from_slice(&out.stderr)
-        .map_err(|e| format!("sidecar meta unparseable: {e}"))?;
+    // The sidecar may emit Python warnings (e.g. PIL DecompressionBombWarning
+    // on large OmniDocBench pages) before its single-line JSON meta record.
+    let meta_line = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .to_string();
+    let meta: serde_json::Value =
+        serde_json::from_str(&meta_line).map_err(|e| format!("sidecar meta unparseable: {e}"))?;
     let producer = Producer {
         tool: meta["producer"]
             .as_str()
@@ -499,26 +508,68 @@ fn render_table(
         return Ok(false);
     }
 
-    let mut table = Table::with_equal_columns(parsed.num_columns(), w);
+    let width = parsed.num_columns();
+    // oxidize-pdf requires every row's colspan sum to equal the table width;
+    // OmniDocBench HTML frequently has ragged rows and spans. Normalize to a
+    // rectangular grid (same placement rule as tools/render_reportlab.py):
+    // each cell takes the next free column, span footprints are marked occupied,
+    // and empty cells fill the remaining slots.
+    let mut occupied = vec![vec![false; width]; n_rows];
+    let mut grid = vec![vec![String::new(); width]; n_rows];
+    for (r, row) in parsed.rows.iter().enumerate() {
+        let mut col = 0;
+        for c in &row.cells {
+            let colspan = c.colspan.max(1);
+            let rowspan = c.rowspan.max(1);
+            while col < width && occupied[r][col] {
+                col += 1;
+            }
+            if col >= width {
+                break;
+            }
+            for dr in 0..rowspan.min(n_rows - r) {
+                for dc in 0..colspan.min(width - col) {
+                    occupied[r + dr][col + dc] = true;
+                }
+            }
+            grid[r][col] = c.text.clone();
+            col += colspan;
+        }
+    }
+
+    let rh = h / n_rows as f64;
+    let cw = w / width as f64;
+    // One font size for the whole table: every cell fits its equal-width column
+    // as a single text run, so adjacent columns never overlap in extraction.
+    let clean: Vec<Vec<String>> = grid
+        .iter()
+        .map(|row| row.iter().map(|t| crate::layout::single_line(t)).collect())
+        .collect();
+    let mut fs = rh.clamp(4.0, 18.0) * 0.7;
+    while clean
+        .iter()
+        .flatten()
+        .any(|t| crate::layout::approx_width(t, fs) > cw - 4.0)
+        && fs > 2.0
+    {
+        fs = (fs * 0.9).max(2.0);
+    }
+
+    let mut table = Table::with_equal_columns(width, w);
     // Top-left of the box in PDF user space (y is up; the box y0 is measured
     // from the image top).
     table.set_position(x0, spec.height - y0);
     let opts = TableOptions {
         font: Font::Custom("CellFont".into()),
-        font_size: (h / n_rows as f64).clamp(4.0, 18.0) * 0.7,
+        font_size: fs,
         // Force the whole table into the box height so no row falls off-page.
-        row_height: h / n_rows as f64,
+        row_height: rh,
         ..Default::default()
     };
     table.set_options(opts);
 
-    for row in &parsed.rows {
-        let mut cells = Vec::with_capacity(row.cells.len());
-        for c in &row.cells {
-            let mut cell = TableCell::with_colspan(c.text.clone(), c.colspan.max(1));
-            cell.set_rowspan(c.rowspan.max(1));
-            cells.push(cell);
-        }
+    for row in &clean {
+        let cells = row.iter().map(|t| TableCell::new(t.clone())).collect();
         table
             .add_custom_row(cells)
             .map_err(|e| format!("table row: {e}"))?;

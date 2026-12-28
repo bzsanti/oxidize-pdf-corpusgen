@@ -18,6 +18,7 @@ Contract:
   exit 0: the oracle RAN (verdict may be passed=false, incl. "unparseable" on
           defect cells); non-zero: the oracle itself could not run.
 """
+import html
 import json
 import logging
 import sys
@@ -39,9 +40,9 @@ def visible_text(block):
     return ""
 
 
-def strip_html(html):
+def strip_html(markup):
     out, tag = [], False
-    for ch in html:
+    for ch in markup:
         if ch == "<":
             tag = True
         elif ch == ">":
@@ -49,7 +50,9 @@ def strip_html(html):
             out.append(" ")  # tag boundaries separate cell text
         elif not tag:
             out.append(ch)
-    return "".join(out)
+    # Both producers decode HTML entities in GT table cells; the oracle must
+    # judge the same visible text, not literal "&gt;" / "&#x27;".
+    return html.unescape("".join(out))
 
 
 def cell_texts(html):
