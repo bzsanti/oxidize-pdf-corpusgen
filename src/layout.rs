@@ -47,14 +47,14 @@ pub fn single_line(text: &str) -> String {
         .join(" ")
 }
 
-/// Largest font size ≤ `preferred` (min 2.0) whose single-line text fits
+/// Largest font size ≤ `preferred` (min 0.5) whose single-line text fits
 /// `avail_w`; returns the size and the sanitized string.
 pub fn fit_single_line(text: &str, avail_w: f64, preferred: f64) -> (f64, String) {
     let clean = single_line(text);
     let avail_w = avail_w.max(10.0);
-    let mut fs = preferred.max(2.0);
-    while approx_width(&clean, fs) > avail_w && fs > 2.0 {
-        fs = (fs * 0.9).max(2.0);
+    let mut fs = preferred.max(0.5);
+    while approx_width(&clean, fs) > avail_w && fs > 0.5 {
+        fs = (fs * 0.9).max(0.5);
     }
     (fs, clean)
 }
@@ -73,6 +73,6 @@ mod tests {
         let text = "word ".repeat(30);
         let (fs, clean) = fit_single_line(&text, 100.0, 18.0);
         assert!(fs < 18.0);
-        assert!(approx_width(&clean, fs) <= 100.0 || fs <= 2.0);
+        assert!(approx_width(&clean, fs) <= 100.0 || fs <= 0.5);
     }
 }

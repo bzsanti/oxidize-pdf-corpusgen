@@ -43,11 +43,11 @@ def single_line(text):
 
 
 def fit_single_line(text, avail_w, preferred):
-    """Largest font size <= preferred (min 2.0) whose single line fits avail_w."""
-    fs = max(preferred, 2.0)
+    """Largest font size <= preferred (min 0.5) whose single line fits avail_w."""
+    fs = max(preferred, 0.5)
     avail_w = max(avail_w, 10.0)
-    while pdfmetrics.stringWidth(text, FONT_NAME, fs) > avail_w and fs > 2.0:
-        fs = max(fs * 0.9, 2.0)
+    while pdfmetrics.stringWidth(text, FONT_NAME, fs) > avail_w and fs > 0.5:
+        fs = max(fs * 0.9, 0.5)
     return fs
 
 
@@ -179,8 +179,8 @@ def draw_table(c, page_h, bbox, html):
         pdfmetrics.stringWidth(t, FONT_NAME, fs) > cw - 4.0
         for row in clean
         for t in row
-    ) and fs > 2.0:
-        fs = max(fs * 0.9, 2.0)
+    ) and fs > 0.5:
+        fs = max(fs * 0.9, 0.5)
     c.setFont(FONT_NAME, fs)
     c.setLineWidth(0.5)
     # Grid lines (reportlab draws them as its own content-stream objects).

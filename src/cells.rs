@@ -550,9 +550,9 @@ fn render_table(
         .iter()
         .flatten()
         .any(|t| crate::layout::approx_width(t, fs) > cw - 4.0)
-        && fs > 2.0
+        && fs > 0.5
     {
-        fs = (fs * 0.9).max(2.0);
+        fs = (fs * 0.9).max(0.5);
     }
 
     let mut table = Table::with_equal_columns(width, w);
